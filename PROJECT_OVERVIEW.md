@@ -53,7 +53,7 @@ The repository has a root `package.json` with `npm run dev` delegated to `plugsh
 | `/provider/dashboard` | Authenticated | Host profile, chargers, booking requests, and session links |
 | `/host/onboarding` | Authenticated | Hotel, Public Parking, or Private Home onboarding |
 | `/provider/chargers/new` | Authenticated | Add a charger |
-| `/session/:id` | Authenticated | Charging-session controls, bill, and payment |
+| `/session/:id` | Authenticated | Charging-session controls and bill |
 
 `ProtectedRoute` checks whether a Supabase session exists; it does not itself enforce an owner/provider/admin role. Data authorization must continue to be enforced by Supabase RLS and backend functions. Unknown routes redirect to `/`.
 
@@ -76,22 +76,22 @@ There are no current Admin routes, provider-details route, notifications/reviews
 - Search displays active chargers on a MapLibre map with a result list and business-type filters.
 - It supports user-selected/current locations, connector and minimum-power filtering, date/time and maximum-price filters from the search assistant, vehicle compatibility context, and driving-distance lookup.
 - Road-distance requests use the public OSRM table endpoint.
-- An owner can request a scheduled booking. The current UI writes a `PENDING` booking with `PAY_AT_STATION`; the host manually accepts or declines it.
+- An owner can request a scheduled booking. The current UI writes a `PENDING` booking with `PAY_AT_STATION`; the host manually accepts or declines it. Owner dashboards refresh booking status and show accepted booking details and live directions; exact Private Home address/location remains restricted to accepted bookings.
 - The current search assistant also accepts natural-language and voice queries through Sarvam (see the repository-state note below).
+- The floating ChargeMitra AI widget calculates simple charging time/cost estimates from the selected vehicle and active charger, and provides signed-in users with OpenAI-powered EV/charger answers grounded in existing database records.
 
 ### Host management
 
-- The provider dashboard loads a host's chargers and booking requests.
-- Hosts select a charging calculation method when accepting a booking.
-- Private Home bookings default the UI's method selection to `TIME_BASED`.
+- The provider dashboard loads a host's chargers and booking requests. Hosts manage booking decisions and charging sessions there; station directions are shown to owners.
+- Accepted bookings use time-based calculations.
 - The host can add chargers and access linked sessions.
 
 ### Sessions, bills, and payments
 
 - Sessions support meter-based (`METER_BASED`) and time-based (`TIME_BASED`) calculations.
 - Session lifecycle operations use Supabase RPCs for starting, pausing, resuming, and stopping sessions; the timer records a session and does not control physical charging equipment.
-- Session pages show the resulting bill and allow the owner to pay a stopped session through Razorpay Checkout.
-- `razorpay-payment` creates orders and verifies payment signatures/captured amounts server-side. Payment status and Razorpay identifiers are stored on `charging_sessions`; the current history page reads those session records.
+- Session pages show the resulting bill, receipt, and bill explanation. The session page does not offer online payment.
+- The `razorpay-payment` Edge Function and stored payment records remain in the backend; completed-session payment history can show existing payment records.
 - The current payment integration is Razorpay, not the planned demo UPI/Card/Net Banking simulator.
 
 ## Data model and migrations
@@ -112,6 +112,7 @@ The production project was previously verified with the four migration versions 
 ## External services and configuration
 
 - The frontend reads `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. Start from `.env.example`; never read, copy, or commit `.env.local` values or service-role credentials.
+- The `chargemitra-ai` Edge Function reads `OPENAI_API_KEY` from Supabase Function secrets; never expose it in frontend variables. Deployment instructions are in `plugshare/README.md`.
 - Photon (`photon.komoot.io`) performs reverse geocoding.
 - OpenStreetMap raster tiles and OSRM are used for mapping and road-distance features.
 - Razorpay secrets belong in Supabase Edge Function secrets, not frontend environment variables. Setup instructions are in `plugshare/README.md`.

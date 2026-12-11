@@ -5,10 +5,11 @@ import { Link } from 'react-router-dom'
 import { ChargerMap } from '../../components/ChargerMap'
 import { SarvamSearch, type ChargerSearchFilters } from '../../components/SarvamSearch'
 import { EmptyState, Skeleton, Spinner, StatusPill } from '../../components/ui'
+import { clearSelectedChargerId, getSelectedChargerId, setSelectedChargerId as saveSelectedChargerId } from '../../chargerPreference'
 import { useAuth } from '../../context/AuthContext'
 import { parsePoint, type Point } from '../../location'
 import { getDefaultVehicleId, setDefaultVehicleId } from '../../vehiclePreference'
-import { supabase } from '../../supabase'
+import { formatDatabaseError, supabase } from '../../supabase'
 
 type Provider = {
   id: string
@@ -41,6 +42,19 @@ const businessTypes = [
   { value: 'PRIVATE_HOME', label: 'Private home' },
 ]
 
+function toLocalInput(date: Date): string {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 16)
+}
+
+function getMinimumStartTime(): Date {
+  const now = new Date()
+  now.setSeconds(0, 0)
+  now.setMinutes(now.getMinutes() + 5)
+  return now
+}
+
 function formatRoadDistance(distanceMeters: number): string {
   return distanceMeters < 1000
     ? `${Math.round(distanceMeters)} m`
@@ -62,10 +76,11 @@ export default function FindChargerPage() {
   const [pickingLocation, setPickingLocation] = useState(false)
   const [locating, setLocating] = useState(false)
   const [searchFilters, setSearchFilters] = useState<ChargerSearchFilters | null>(null)
-  const [selectedChargerId, setSelectedChargerId] = useState('')
+  const [selectedChargerId, setSelectedChargerId] = useState(() => user ? getSelectedChargerId(user.id) : '')
   const [vehicleId, setVehicleId] = useState('')
   const [startsAt, setStartsAt] = useState('')
   const [endsAt, setEndsAt] = useState('')
+  const [minimumStartAt, setMinimumStartAt] = useState(() => toLocalInput(getMinimumStartTime()))
   const [chargersLoading, setChargersLoading] = useState(true)
   const [chargerLoadError, setChargerLoadError] = useState('')
   const [savingId, setSavingId] = useState('')
@@ -89,8 +104,9 @@ export default function FindChargerPage() {
 
       const firstError = chargerResult.error ?? providerResult.error ?? vehicleResult.error
       if (firstError) {
-        setChargerLoadError(firstError.message)
-        setErrorMessage(firstError.message)
+        const message = formatDatabaseError(firstError, 'Could not load charging points.')
+        setChargerLoadError(message)
+        setErrorMessage(message)
         return
       }
       setChargers(chargerResult.data ?? [])
@@ -238,20 +254,29 @@ export default function FindChargerPage() {
   const selectedCharger = nearbyChargers.find(({ charger }) => charger.id === selectedChargerId)
 
   useEffect(() => {
-    if (selectedChargerId && !nearbyChargers.some(({ charger }) => charger.id === selectedChargerId)) {
+    if (!chargersLoading && selectedChargerId && !nearbyChargers.some(({ charger }) => charger.id === selectedChargerId)) {
       setSelectedChargerId('')
     }
-  }, [nearbyChargers, selectedChargerId])
+  }, [chargersLoading, nearbyChargers, selectedChargerId])
+
+  useEffect(() => {
+    if (!user) return
+    if (selectedChargerId) saveSelectedChargerId(user.id, selectedChargerId)
+    else clearSelectedChargerId(user.id)
+  }, [selectedChargerId, user])
 
   function applySearch(query: string, filters: ChargerSearchFilters) {
     setSearch(query)
     setSearchFilters(filters)
     if (filters.date) {
-      const start = new Date(`${filters.date}T${filters.time || '09:00'}`)
+      let start = new Date(`${filters.date}T${filters.time || '09:00'}`)
       if (!Number.isNaN(start.getTime())) {
+        const minimumStart = getMinimumStartTime()
+        if (start.getTime() < minimumStart.getTime()) {
+          start = minimumStart
+        }
         const end = new Date(start.getTime() + 60 * 60 * 1000)
-        const toLocalInput = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-          .toISOString().slice(0, 16)
+        setMinimumStartAt(toLocalInput(minimumStart))
         setStartsAt(toLocalInput(start))
         setEndsAt(toLocalInput(end))
       }
@@ -330,10 +355,19 @@ export default function FindChargerPage() {
       setErrorMessage('Add a vehicle on your dashboard before booking.')
       return
     }
+    setMinimumStartAt(toLocalInput(getMinimumStartTime()))
     const start = new Date(startsAt)
     const end = new Date(endsAt)
-    if (!startsAt || !endsAt || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start <= new Date() || end <= start) {
-      setErrorMessage('Choose a future start time and an end time after it.')
+    if (!startsAt || !endsAt || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+      setErrorMessage('Choose both a start time and an end time.')
+      return
+    }
+    if (start.getTime() <= getMinimumStartTime().getTime()) {
+      setErrorMessage('Choose a start time at least 5 minutes in the future.')
+      return
+    }
+    if (end.getTime() <= start.getTime()) {
+      setErrorMessage('Choose an end time that is after the start time.')
       return
     }
     const vehicle = vehicles.find((item) => item.id === vehicleId)
@@ -384,7 +418,7 @@ export default function FindChargerPage() {
       if (error?.code === '23P01' || error?.message.includes('no_overlap')) {
         setErrorMessage('This charger is already booked for part or all of that time. Choose another time slot or charger.')
       } else if (error) {
-        setErrorMessage(error.message)
+        setErrorMessage(formatDatabaseError(error, 'Could not request this booking.'))
       } else {
         setSuccessMessage(`Booking request sent to ${charger.name}.`)
       }
@@ -404,6 +438,16 @@ export default function FindChargerPage() {
   const bookingDurationHours = startsAt && endsAt
     ? (new Date(endsAt).getTime() - new Date(startsAt).getTime()) / (60 * 60 * 1000)
     : 0
+  const bookingStart = startsAt ? new Date(startsAt) : null
+  const bookingEnd = endsAt ? new Date(endsAt) : null
+  const bookingTimeIsValid = Boolean(
+    bookingStart
+    && bookingEnd
+    && !Number.isNaN(bookingStart.getTime())
+    && !Number.isNaN(bookingEnd.getTime())
+    && bookingStart.getTime() > getMinimumStartTime().getTime()
+    && bookingEnd.getTime() > bookingStart.getTime(),
+  )
   const selectedVehicle = vehicles.find((vehicle) => vehicle.id === vehicleId)
   const vehiclePowerLimit = selectedChargerDetails && selectedVehicle
     ? selectedChargerDetails.charger.charger_type.toUpperCase() === 'DC'
@@ -417,10 +461,10 @@ export default function FindChargerPage() {
       Number(selectedChargerDetails.charger.site_power_limit_kw) || Number(selectedChargerDetails.charger.rated_power_kw),
     )
     : null
-  const estimatedEnergyMinKwh = compatiblePowerKw !== null && Number.isFinite(bookingDurationHours) && bookingDurationHours > 0
+  const estimatedEnergyMinKwh = bookingTimeIsValid && compatiblePowerKw !== null && Number.isFinite(bookingDurationHours) && bookingDurationHours > 0
     ? compatiblePowerKw * 0.70 * bookingDurationHours
     : null
-  const estimatedEnergyMaxKwh = compatiblePowerKw !== null && Number.isFinite(bookingDurationHours) && bookingDurationHours > 0
+  const estimatedEnergyMaxKwh = bookingTimeIsValid && compatiblePowerKw !== null && Number.isFinite(bookingDurationHours) && bookingDurationHours > 0
     ? compatiblePowerKw * 0.85 * bookingDurationHours
     : null
   const estimatedTotalMin = estimatedEnergyMinKwh === null || !selectedChargerDetails
@@ -628,12 +672,41 @@ export default function FindChargerPage() {
                 <label className="grid gap-1 text-sm font-medium text-slate-700">
                   Start date and time
                   <span className="text-xs font-normal text-slate-500">When you want the charging session to begin.</span>
-                  <input aria-label="Start date and time" className={fieldClass} onChange={(event) => setStartsAt(event.target.value)} required type="datetime-local" value={startsAt} />
+                  <input
+                    aria-label="Start date and time"
+                    className={fieldClass}
+                    min={minimumStartAt}
+                    onChange={(event) => {
+                      const nextStart = event.target.value
+                      setStartsAt(nextStart)
+                      setMinimumStartAt(toLocalInput(getMinimumStartTime()))
+                      if (nextStart) {
+                        const start = new Date(nextStart)
+                        if (!Number.isNaN(start.getTime())) {
+                          const currentEnd = endsAt ? new Date(endsAt) : null
+                          if (!currentEnd || currentEnd.getTime() <= start.getTime()) {
+                            setEndsAt(toLocalInput(new Date(start.getTime() + 60 * 60 * 1000)))
+                          }
+                        }
+                      }
+                    }}
+                    required
+                    type="datetime-local"
+                    value={startsAt}
+                  />
                 </label>
                 <label className="grid gap-1 text-sm font-medium text-slate-700">
                   End date and time
                   <span className="text-xs font-normal text-slate-500">When you expect the charging session to finish.</span>
-                  <input aria-label="End date and time" className={fieldClass} onChange={(event) => setEndsAt(event.target.value)} required type="datetime-local" value={endsAt} />
+                  <input
+                    aria-label="End date and time"
+                    className={fieldClass}
+                    min={startsAt || minimumStartAt}
+                    onChange={(event) => setEndsAt(event.target.value)}
+                    required
+                    type="datetime-local"
+                    value={endsAt}
+                  />
                 </label>
                 <fieldset className="rounded-2xl border border-slate-200 p-4 sm:col-span-2">
                   <legend className="px-1 text-sm font-semibold text-slate-700">Payment option</legend>

@@ -4,7 +4,9 @@ import { Receipt } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Pencil } from 'lucide-react'
 import { Button } from '../../components/ui'
+import { ChargerDirections } from '../../components/ChargerDirections'
 import { useAuth } from '../../context/AuthContext'
+import { parsePoint } from '../../location'
 import { clearDefaultVehicleId, getDefaultVehicleId, setDefaultVehicleId } from '../../vehiclePreference'
 import { supabase } from '../../supabase'
 
@@ -29,13 +31,22 @@ type Booking = {
   estimated_total_min_snapshot: number | null
   estimated_total_max_snapshot: number | null
   payment_method: string | null
+  calculation_method: string | null
   charger_id: string
   provider_id: string
 }
 
-type Charger = { id: string; name: string }
+type Charger = {
+  id: string
+  name: string
+  charger_type: string
+  rated_power_kw: number
+  connector_type: string
+  price_per_kwh: number
+}
+type Provider = { id: string; business_name: string; business_type: string | null; address: string | null; location: unknown }
 type SessionLink = { id: string; booking_id: string }
-type AcceptedHomeDetails = { provider_id: string; street_address: string; city: string; state: string; pin_code: string; entry_instructions: string | null }
+type AcceptedHomeDetails = { provider_id: string; street_address: string; city: string; state: string; pin_code: string; exact_location: unknown; entry_instructions: string | null }
 
 type VehicleModelSpec = {
   model: string
@@ -136,6 +147,7 @@ export default function OwnerDashboard() {
   const [vehicles, setVehicles] = useState<Vehicle[]>([])
   const [bookings, setBookings] = useState<Booking[]>([])
   const [chargers, setChargers] = useState<Charger[]>([])
+  const [providersById, setProvidersById] = useState<Record<string, Provider>>({})
   const [sessionsByBooking, setSessionsByBooking] = useState<Record<string, string>>({})
   const [homeDetailsByProvider, setHomeDetailsByProvider] = useState<Record<string, AcceptedHomeDetails>>({})
   const [loading, setLoading] = useState(true)
@@ -225,9 +237,9 @@ export default function OwnerDashboard() {
     }
   }
 
-  const loadDashboard = useCallback(async () => {
+  const loadDashboard = useCallback(async (background = false) => {
     if (!user) return
-    setLoading(true)
+    if (!background) setLoading(true)
     setErrorMessage('')
 
     const [vehiclesResult, bookingsResult] = await Promise.all([
@@ -238,7 +250,7 @@ export default function OwnerDashboard() {
         .order('created_at', { ascending: false }),
       supabase
         .from('bookings')
-        .select('id,status,scheduled_start,scheduled_end,price_per_kwh_snapshot,estimated_total_snapshot,estimated_total_min_snapshot,estimated_total_max_snapshot,payment_method,charger_id,provider_id')
+        .select('id,status,scheduled_start,scheduled_end,price_per_kwh_snapshot,estimated_total_snapshot,estimated_total_min_snapshot,estimated_total_max_snapshot,payment_method,calculation_method,charger_id,provider_id')
         .eq('owner_id', user.id)
         .order('created_at', { ascending: false }),
     ])
@@ -256,13 +268,23 @@ export default function OwnerDashboard() {
     setVehicles(vehicleRows)
     setBookings(bookingRows)
     setHomeDetailsByProvider({})
+    setProvidersById({})
+    const providerIds = [...new Set(bookingRows.map((booking) => booking.provider_id))]
+    if (providerIds.length) {
+      const { data: providerRows, error } = await supabase
+        .from('providers')
+        .select('id,business_name,business_type,address,location')
+        .in('id', providerIds)
+      if (error) setErrorMessage(`Could not load booking host details: ${error.message}`)
+      else setProvidersById(Object.fromEntries((providerRows ?? []).map((provider) => [provider.id, provider as Provider])))
+    }
     const acceptedProviderIds = [...new Set(bookingRows
       .filter((booking) => booking.status === 'ACCEPTED')
       .map((booking) => booking.provider_id))]
     if (acceptedProviderIds.length) {
       const { data: homeRows, error } = await supabase
         .from('home_access_details')
-        .select('provider_id,street_address,city,state,pin_code,entry_instructions')
+        .select('provider_id,street_address,city,state,pin_code,exact_location,entry_instructions')
         .in('provider_id', acceptedProviderIds)
       if (error) setErrorMessage(`Could not load accepted home booking details: ${error.message}`)
       else {
@@ -301,7 +323,7 @@ export default function OwnerDashboard() {
     if (chargerIds.length) {
       const { data: chargerRows, error } = await supabase
         .from('chargers')
-        .select('id,name')
+        .select('id,name,charger_type,rated_power_kw,connector_type,price_per_kwh')
         .in('id', chargerIds)
       if (error) setErrorMessage(error.message)
       else setChargers(chargerRows ?? [])
@@ -314,6 +336,30 @@ export default function OwnerDashboard() {
   useEffect(() => {
     void loadDashboard()
   }, [loadDashboard])
+
+  useEffect(() => {
+    if (!user) return
+
+    const channel = supabase
+      .channel(`owner-bookings-${user.id}`)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'bookings',
+        filter: `owner_id=eq.${user.id}`,
+      }, () => {
+        void loadDashboard(true)
+      })
+      .subscribe()
+    const refreshInterval = window.setInterval(() => {
+      void loadDashboard(true)
+    }, 30_000)
+
+    return () => {
+      window.clearInterval(refreshInterval)
+      void supabase.removeChannel(channel)
+    }
+  }, [loadDashboard, user])
 
   function chooseDefaultVehicle(vehicleId: string) {
     if (!user) return
@@ -655,44 +701,87 @@ export default function OwnerDashboard() {
           </div>
 
           <div className="rounded-3xl border border-slate-200 bg-white p-6">
-            <h2 className="text-xl font-semibold">Your bookings</h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-xl font-semibold">Your bookings</h2>
+              <button
+                className="rounded-full border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-60"
+                disabled={loading}
+                onClick={() => void loadDashboard()}
+                type="button"
+              >
+                {loading ? 'Refreshing...' : 'Refresh bookings'}
+              </button>
+            </div>
             {loading ? <p className="mt-4 text-slate-600">Loading bookings...</p> : bookings.length ? (
               <ul className="mt-4 divide-y divide-slate-100">
-                {bookings.map((booking) => (
-                  <li className="py-4 first:pt-0 last:pb-0" key={booking.id}>
-                    <p className="font-semibold">{chargers.find((charger) => charger.id === booking.charger_id)?.name ?? 'Charger booking'}</p>
-                    <p className="mt-1 text-sm text-slate-600">{new Date(booking.scheduled_start).toLocaleString()} · {booking.status}</p>
-                    <p className="mt-1 text-sm text-slate-600">
-                      ₹{booking.price_per_kwh_snapshot}/kWh · Estimated amount range {
-                        booking.estimated_total_min_snapshot != null && booking.estimated_total_max_snapshot != null
-                          ? `₹${Number(booking.estimated_total_min_snapshot).toFixed(2)}–₹${Number(booking.estimated_total_max_snapshot).toFixed(2)}`
-                          : booking.estimated_total_snapshot == null ? 'not available' : `up to ₹${Number(booking.estimated_total_snapshot).toFixed(2)}`
-                      }
-                    </p>
-                    <p className="mt-1 text-sm text-slate-600">Payment: {booking.payment_method === 'PAY_AT_STATION' ? 'Pay at station (cash/UPI)' : booking.payment_method ?? 'Not recorded'}</p>
-                    {booking.status === 'ACCEPTED' && homeDetailsByProvider[booking.provider_id] && (
-                      <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
-                        <p className="font-semibold text-emerald-900">Private home address</p>
-                        <p className="mt-1 text-sm text-emerald-900">
-                          {[
-                            homeDetailsByProvider[booking.provider_id].street_address,
-                            homeDetailsByProvider[booking.provider_id].city,
-                            homeDetailsByProvider[booking.provider_id].state,
-                            homeDetailsByProvider[booking.provider_id].pin_code,
-                          ].filter(Boolean).join(', ')}
+                {bookings.map((booking) => {
+                  const charger = chargers.find((item) => item.id === booking.charger_id)
+                  const provider = providersById[booking.provider_id]
+                  const homeDetails = homeDetailsByProvider[booking.provider_id]
+                  const isPrivateHome = provider?.business_type === 'PRIVATE_HOME'
+                  const destination = isPrivateHome
+                    ? parsePoint(homeDetails?.exact_location)
+                    : parsePoint(provider?.location)
+                  const address = isPrivateHome
+                    ? [
+                        homeDetails?.street_address,
+                        homeDetails?.city,
+                        homeDetails?.state,
+                        homeDetails?.pin_code,
+                      ].filter(Boolean).join(', ')
+                    : provider?.address
+
+                  return (
+                    <li className="py-4 first:pt-0 last:pb-0" key={booking.id}>
+                      <p className="font-semibold">{charger?.name ?? 'Charger booking'}</p>
+                      <p className="mt-1 text-sm text-slate-600">
+                        {provider?.business_name ?? 'Charging host'} · {booking.status}
+                      </p>
+                      <p className="mt-1 text-sm text-slate-600">
+                        Starts {new Date(booking.scheduled_start).toLocaleString()} · Ends {new Date(booking.scheduled_end).toLocaleString()}
+                      </p>
+                      {charger && (
+                        <p className="mt-1 text-sm text-slate-600">
+                          {charger.charger_type} · {charger.rated_power_kw} kW · {charger.connector_type}
                         </p>
-                        {homeDetailsByProvider[booking.provider_id].entry_instructions && (
-                          <p className="mt-2 text-sm text-emerald-900">
-                            Entry instructions: {homeDetailsByProvider[booking.provider_id].entry_instructions}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                    {sessionsByBooking[booking.id] && (
-                      <Link className="mt-2 inline-flex text-sm font-semibold text-emerald-700 underline" to={`/session/${sessionsByBooking[booking.id]}`}>Open charging session</Link>
-                    )}
-                  </li>
-                ))}
+                      )}
+                      <p className="mt-1 text-sm text-slate-600">
+                        ₹{booking.price_per_kwh_snapshot}/kWh · Estimated amount range {
+                          booking.estimated_total_min_snapshot != null && booking.estimated_total_max_snapshot != null
+                            ? `₹${Number(booking.estimated_total_min_snapshot).toFixed(2)}–₹${Number(booking.estimated_total_max_snapshot).toFixed(2)}`
+                            : booking.estimated_total_snapshot == null ? 'not available' : `up to ₹${Number(booking.estimated_total_snapshot).toFixed(2)}`
+                        }
+                      </p>
+                      {booking.calculation_method && (
+                        <p className="mt-1 text-sm text-slate-600">
+                          Calculation: {booking.calculation_method === 'METER_BASED' ? 'Actual meter reading' : 'Estimated by charging time'}
+                        </p>
+                      )}
+                      <p className="mt-1 text-sm text-slate-600">Payment: {booking.payment_method === 'PAY_AT_STATION' ? 'Pay at station (cash/UPI)' : booking.payment_method ?? 'Not recorded'}</p>
+                      {address && (
+                        <p className="mt-2 text-sm text-slate-700">
+                          {isPrivateHome ? 'Private home address: ' : 'Location: '}{address}
+                        </p>
+                      )}
+                      {booking.status === 'ACCEPTED' && isPrivateHome && homeDetails?.entry_instructions && (
+                        <p className="mt-1 text-sm text-slate-700">Entry instructions: {homeDetails.entry_instructions}</p>
+                      )}
+                      {booking.status === 'ACCEPTED' && destination && charger && (
+                        <ChargerDirections destination={destination} chargerName={charger.name} />
+                      )}
+                      {booking.status === 'ACCEPTED' && !destination && (
+                        <p className="mt-2 text-sm text-amber-800" role="status">
+                          Live directions are unavailable because the host has not shared an exact map location.
+                        </p>
+                      )}
+                      {sessionsByBooking[booking.id] ? (
+                        <Link className="mt-2 inline-flex text-sm font-semibold text-emerald-700 underline" to={`/session/${sessionsByBooking[booking.id]}`}>Open charging session</Link>
+                      ) : booking.status === 'ACCEPTED' ? (
+                        <p className="mt-2 text-sm text-slate-600" role="status">Booking accepted. Charging session details are being prepared.</p>
+                      ) : null}
+                    </li>
+                  )
+                })}
               </ul>
             ) : <p className="mt-4 text-slate-600">Your upcoming bookings will appear here.</p>}
             <Link

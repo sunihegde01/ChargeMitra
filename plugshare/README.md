@@ -86,3 +86,16 @@ The owner can pay a completed session's database-calculated final amount from it
 7. Before launch, configure live-mode Razorpay API keys and a live webhook separately. Never use a Razorpay Key Secret or Supabase service-role key in a `VITE_` variable or browser code.
 
 The Supabase CLI and Razorpay Dashboard are external account tools; run these setup commands and dashboard steps yourself. Razorpay live payments require the merchant account to be activated by Razorpay.
+
+## ChargeMitra AI chatbot
+
+The floating **ChargeMitra AI** widget provides database-based charging estimates and an OpenAI-powered EV/charger compatibility chat. No database tables or frontend API keys are required. The `chargemitra-ai` Edge Function requires a signed-in user and reads the selected vehicle and active charger through that user's Supabase access.
+
+From this directory, link the Supabase project if you have not already, then configure the OpenAI key as a Supabase secret and deploy the function:
+
+```sh
+supabase secrets set OPENAI_API_KEY=<your-openai-api-key>
+supabase functions deploy chargemitra-ai
+```
+
+Replace the placeholder with your OpenAI API key locally. Do not put it in `.env.local`, any `VITE_` variable, or frontend code. The function uses the `gpt-4o-mini` model. No SQL migration is needed. The chat experience is available to signed-in users; charging estimates use the selected EV and charger values already stored in Supabase.

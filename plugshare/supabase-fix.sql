@@ -726,3 +726,170 @@ grant execute on function public.resume_charging_session(uuid) to authenticated;
 grant execute on function public.stop_time_based_session(uuid) to authenticated;
 
 notify pgrst, 'reload schema';
+
+-- Simple, consistent access setup for the main ChargeMitra flows.
+-- This section repairs missing grants and RLS policies without changing app behaviour.
+grant usage on schema public to anon, authenticated;
+grant select on public.profiles to authenticated;
+grant insert, update on public.profiles to authenticated;
+grant select on public.providers to anon, authenticated;
+grant insert, update on public.providers to authenticated;
+grant select on public.vehicles to authenticated;
+grant insert, update, delete on public.vehicles to authenticated;
+grant select on public.chargers to anon, authenticated;
+grant insert, update on public.chargers to authenticated;
+grant select, insert, update on public.bookings to authenticated;
+grant select on public.charging_sessions to authenticated;
+
+alter table public.profiles enable row level security;
+alter table public.vehicles enable row level security;
+alter table public.providers enable row level security;
+alter table public.chargers enable row level security;
+alter table public.bookings enable row level security;
+alter table public.charging_sessions enable row level security;
+
+drop policy if exists "profiles_select_own" on public.profiles;
+create policy "profiles_select_own" on public.profiles
+  for select to authenticated using (id = auth.uid());
+
+drop policy if exists "profiles_insert_own" on public.profiles;
+create policy "profiles_insert_own" on public.profiles
+  for insert to authenticated with check (id = auth.uid());
+
+drop policy if exists "profiles_update_own" on public.profiles;
+create policy "profiles_update_own" on public.profiles
+  for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
+
+drop policy if exists "vehicles_owner_all" on public.vehicles;
+create policy "vehicles_owner_all" on public.vehicles
+  for all to authenticated using (owner_id = auth.uid()) with check (owner_id = auth.uid());
+
+drop policy if exists "providers_public_read" on public.providers;
+create policy "providers_public_read" on public.providers
+  for select to anon, authenticated using (true);
+
+drop policy if exists "providers_owner_insert" on public.providers;
+create policy "providers_owner_insert" on public.providers
+  for insert to authenticated with check (profile_id = auth.uid());
+
+drop policy if exists "providers_owner_update" on public.providers;
+create policy "providers_owner_update" on public.providers
+  for update to authenticated using (profile_id = auth.uid()) with check (profile_id = auth.uid());
+
+drop policy if exists "chargers_public_read_active" on public.chargers;
+create policy "chargers_public_read_active" on public.chargers
+  for select to anon, authenticated
+  using (
+    is_active = true
+    or exists (
+      select 1 from public.providers p
+      where p.id = provider_id and p.profile_id = auth.uid()
+    )
+  );
+
+drop policy if exists "chargers_owner_insert" on public.chargers;
+create policy "chargers_owner_insert" on public.chargers
+  for insert to authenticated
+  with check (
+    exists (
+      select 1 from public.providers p
+      where p.id = provider_id and p.profile_id = auth.uid()
+    )
+  );
+
+drop policy if exists "chargers_owner_update_simple" on public.chargers;
+create policy "chargers_owner_update_simple" on public.chargers
+  for update to authenticated
+  using (
+    exists (
+      select 1 from public.providers p
+      where p.id = provider_id and p.profile_id = auth.uid()
+    )
+  )
+  with check (
+    exists (
+      select 1 from public.providers p
+      where p.id = provider_id and p.profile_id = auth.uid()
+    )
+  );
+
+drop policy if exists "bookings_owner_insert" on public.bookings;
+create policy "bookings_owner_insert" on public.bookings
+  for insert to authenticated
+  with check (owner_id = auth.uid());
+
+drop policy if exists "bookings_owner_provider_read" on public.bookings;
+create policy "bookings_owner_provider_read" on public.bookings
+  for select to authenticated
+  using (
+    owner_id = auth.uid()
+    or exists (
+      select 1 from public.providers p
+      where p.id = provider_id and p.profile_id = auth.uid()
+    )
+  );
+
+drop policy if exists "charging_sessions_participant_read" on public.charging_sessions;
+create policy "charging_sessions_participant_read" on public.charging_sessions
+  for select to authenticated
+  using (
+    exists (
+      select 1
+      from public.bookings b
+      where b.id = booking_id
+        and (
+          b.owner_id = auth.uid()
+          or exists (
+            select 1 from public.providers p
+            where p.id = b.provider_id and p.profile_id = auth.uid()
+          )
+        )
+    )
+  );
+
+-- Use one simple default for every accepted booking.
+create or replace function public.create_session_for_accepted_booking()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.status = 'ACCEPTED' and old.status is distinct from new.status then
+    insert into public.charging_sessions (
+      booking_id,
+      status,
+      calculation_method,
+      provider_approved_at,
+      method_confirmed_by_owner
+    )
+    values (
+      new.id,
+      'AWAITING_METHOD',
+      'TIME_BASED',
+      coalesce(new.provider_method_approved_at, now()),
+      true
+    )
+    on conflict (booking_id) do update
+    set
+      status = 'AWAITING_METHOD',
+      calculation_method = 'TIME_BASED',
+      provider_approved_at = coalesce(excluded.provider_approved_at, now()),
+      method_confirmed_by_owner = true;
+
+    update public.bookings
+    set
+      calculation_method = 'TIME_BASED',
+      provider_method_approved_at = coalesce(provider_method_approved_at, now())
+    where id = new.id;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists chargemitra_on_booking_accepted_create_session on public.bookings;
+create trigger chargemitra_on_booking_accepted_create_session
+  after update of status on public.bookings
+  for each row execute function public.create_session_for_accepted_booking();
+
+notify pgrst, 'reload schema';

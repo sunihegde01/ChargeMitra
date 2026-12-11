@@ -1,5 +1,6 @@
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
+import ChargeMitraAI from './components/ChargeMitraAI'
 import { Spinner } from './components/ui/Spinner'
 import LandingPage from './pages/LandingPage'
 import AccountTypePage from './pages/AccountTypePage'
@@ -24,39 +25,42 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   return (
-    <Routes>
-      <Route path="/" element={<LandingPage />} />
-      <Route path="/login" element={<LoginPage />} />
-      <Route path="/register" element={<RegisterPage />} />
-      <Route path="/account-type" element={
-        <ProtectedRoute><AccountTypePage /></ProtectedRoute>
-      } />
+    <>
+      <Routes>
+        <Route path="/" element={<LandingPage />} />
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<RegisterPage />} />
+        <Route path="/account-type" element={
+          <ProtectedRoute><AccountTypePage /></ProtectedRoute>
+        } />
 
-      <Route path="/owner/dashboard" element={
-        <ProtectedRoute><OwnerDashboard /></ProtectedRoute>
-      } />
-      <Route path="/owner/find" element={
-        <ProtectedRoute><FindChargerPage /></ProtectedRoute>
-      } />
-      <Route path="/owner/payments" element={
-        <ProtectedRoute><PaymentHistory /></ProtectedRoute>
-      } />
+        <Route path="/owner/dashboard" element={
+          <ProtectedRoute><OwnerDashboard /></ProtectedRoute>
+        } />
+        <Route path="/owner/find" element={
+          <ProtectedRoute><FindChargerPage /></ProtectedRoute>
+        } />
+        <Route path="/owner/payments" element={
+          <ProtectedRoute><PaymentHistory /></ProtectedRoute>
+        } />
 
-      <Route path="/provider/dashboard" element={
-        <ProtectedRoute><ProviderDashboard /></ProtectedRoute>
-      } />
-      <Route path="/host/onboarding" element={
-        <ProtectedRoute><HostOnboardingPage /></ProtectedRoute>
-      } />
-      <Route path="/provider/chargers/new" element={
-        <ProtectedRoute><AddChargerPage /></ProtectedRoute>
-      } />
+        <Route path="/provider/dashboard" element={
+          <ProtectedRoute><ProviderDashboard /></ProtectedRoute>
+        } />
+        <Route path="/host/onboarding" element={
+          <ProtectedRoute><HostOnboardingPage /></ProtectedRoute>
+        } />
+        <Route path="/provider/chargers/new" element={
+          <ProtectedRoute><AddChargerPage /></ProtectedRoute>
+        } />
 
-      <Route path="/session/:id" element={
-        <ProtectedRoute><ActiveSessionPage /></ProtectedRoute>
-      } />
+        <Route path="/session/:id" element={
+          <ProtectedRoute><ActiveSessionPage /></ProtectedRoute>
+        } />
 
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+      <ChargeMitraAI />
+    </>
   )
 }

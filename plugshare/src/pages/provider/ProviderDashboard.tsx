@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
-import { supabase } from '../../supabase'
+import { formatDatabaseError, supabase } from '../../supabase'
 
-type Provider = { id: string; business_name: string; business_type: string | null; address: string | null; verified: boolean }
+type Provider = { id: string; business_name: string; business_type: string | null; verified: boolean }
 type Charger = { id: string; name: string; charger_type: string; rated_power_kw: number; price_per_kwh: number; is_active: boolean; has_dedicated_meter: boolean }
 type CalculationMethod = 'METER_BASED' | 'TIME_BASED'
 type Booking = { id: string; charger_id: string; status: string; scheduled_start: string; scheduled_end: string; price_per_kwh_snapshot: number; estimated_total_snapshot: number | null; estimated_total_min_snapshot: number | null; estimated_total_max_snapshot: number | null; payment_method: string | null; calculation_method: CalculationMethod | null }
@@ -28,7 +28,6 @@ export default function ProviderDashboard() {
   const [savingBusinessType, setSavingBusinessType] = useState(false)
   const [signOutLoading, setSignOutLoading] = useState(false)
   const [signOutError, setSignOutError] = useState('')
-  const [calculationMethods, setCalculationMethods] = useState<Record<string, CalculationMethod | ''>>({})
   const [errorMessage, setErrorMessage] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
 
@@ -38,7 +37,7 @@ export default function ProviderDashboard() {
     setErrorMessage('')
     const { data: providerRow, error: providerError } = await supabase
       .from('providers')
-      .select('id,business_name,business_type,address,verified')
+      .select('id,business_name,business_type,verified')
       .eq('profile_id', user.id)
       .maybeSingle()
 
@@ -66,15 +65,6 @@ export default function ProviderDashboard() {
     } else {
       setChargers(chargerResult.data ?? [])
       setBookings(bookingResult.data ?? [])
-      if (providerRow.business_type === 'PRIVATE_HOME') {
-        setCalculationMethods((current) => {
-          const next = { ...current }
-          for (const booking of bookingResult.data ?? []) {
-            if (booking.status === 'PENDING' && !next[booking.id]) next[booking.id] = 'TIME_BASED'
-          }
-          return next
-        })
-      }
       const bookingIds = (bookingResult.data ?? []).map((booking) => booking.id)
       if (bookingIds.length) {
         const { data: sessionRows, error } = await supabase
@@ -99,11 +89,6 @@ export default function ProviderDashboard() {
   }, [loadDashboard])
 
   async function updateBookingStatus(bookingId: string, status: 'ACCEPTED' | 'DECLINED') {
-    const calculationMethod = calculationMethods[bookingId]
-    if (status === 'ACCEPTED' && !calculationMethod) {
-      setErrorMessage('Select a charging calculation method before accepting this booking.')
-      return
-    }
     setSavingBookingId(bookingId)
     setErrorMessage('')
     setSuccessMessage('')
@@ -112,13 +97,13 @@ export default function ProviderDashboard() {
         .from('bookings')
         .update({
           status,
-          ...(status === 'ACCEPTED' ? { calculation_method: calculationMethod } : {}),
+          ...(status === 'ACCEPTED' ? { calculation_method: 'TIME_BASED' } : {}),
         })
         .eq('id', bookingId)
         .eq('status', 'PENDING')
         .select()
       if (error) {
-        setErrorMessage(error.message)
+        setErrorMessage(formatDatabaseError(error, 'Could not update booking status.'))
         return
       }
       if (!data || data.length === 0) {
@@ -235,7 +220,6 @@ export default function ProviderDashboard() {
               <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-2xl font-semibold">{provider.business_name}</h2>
-                  {provider.address && <p className="mt-1 text-slate-600">{provider.address}</p>}
                 </div>
                 <span className={`rounded-full px-4 py-2 text-sm font-semibold ${provider.verified ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>
                   {provider.verified ? 'Verified' : 'Verification pending'}
@@ -315,27 +299,11 @@ export default function ProviderDashboard() {
                       )}
                       {booking.status === 'PENDING' && (
                         <div className="mt-3 grid gap-3">
-                          <label className="grid gap-1 text-sm font-medium text-slate-700">
-                            Choose the electricity calculation method
-                            <select
-                              className="rounded-xl border border-slate-300 bg-white px-3 py-2"
-                              onChange={(event) => setCalculationMethods((current) => ({
-                                ...current,
-                                [booking.id]: event.target.value as CalculationMethod | '',
-                              }))}
-                              value={calculationMethods[booking.id] ?? ''}
-                            >
-                              <option value="">Select a method</option>
-                              {chargers.find((charger) => charger.id === booking.charger_id)?.has_dedicated_meter && (
-                                <option value="METER_BASED">ACTUAL — Dedicated EV meter</option>
-                              )}
-                              <option value="TIME_BASED">
-                                ESTIMATED — Charging time{provider?.business_type === 'PRIVATE_HOME' ? ' (default for private homes)' : ''}
-                              </option>
-                            </select>
-                          </label>
+                          <p className="text-sm text-slate-600">
+                            Accepted sessions use simple time-based billing. You can start charging from the session page.
+                          </p>
                           <div className="flex gap-2">
-                            <button className="rounded-full bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60" disabled={savingBookingId === booking.id || !calculationMethods[booking.id]} onClick={() => void updateBookingStatus(booking.id, 'ACCEPTED')} type="button">Approve method & accept</button>
+                            <button className="rounded-full bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60" disabled={savingBookingId === booking.id} onClick={() => void updateBookingStatus(booking.id, 'ACCEPTED')} type="button">Accept</button>
                             <button className="rounded-full border border-slate-300 px-4 py-2 text-sm font-semibold disabled:opacity-60" disabled={savingBookingId === booking.id} onClick={() => void updateBookingStatus(booking.id, 'DECLINED')} type="button">Decline</button>
                           </div>
                         </div>

@@ -23,30 +23,58 @@ export default function AccountTypePage() {
 
   useEffect(() => {
     let active = true
+    const controller = new AbortController()
+    const timeoutId = window.setTimeout(() => controller.abort(), 15_000)
+    setLoading(true)
+    setProfileRole(null)
+    setErrorMessage('')
 
     async function loadProfileRole() {
-      if (!user) return
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', user.id)
-        .maybeSingle()
+      try {
+        if (!user) {
+          setErrorMessage('Your session could not be loaded. Please sign in again.')
+          return
+        }
 
-      if (!active) return
-      if (error) {
-        setErrorMessage(`Could not load your account: ${error.message}`)
-      } else if (!data) {
-        setErrorMessage('Your account profile is missing. Run supabase-fix.sql in the Supabase SQL Editor.')
-      } else if (data.role !== 'EV_OWNER' && data.role !== 'PROVIDER' && data.role !== 'BOTH') {
-        setErrorMessage('Your account has an unsupported role. Please contact support.')
-      } else {
-        setProfileRole(data.role)
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .abortSignal(controller.signal)
+          .maybeSingle()
+
+        if (!active) return
+        if (controller.signal.aborted) {
+          setErrorMessage('Could not load your account: Loading your account timed out. Check your connection and try again.')
+        } else if (error) {
+          setErrorMessage(`Could not load your account: ${error.message}`)
+        } else if (!data) {
+          setErrorMessage('Your account profile is missing. Run supabase-fix.sql in the Supabase SQL Editor.')
+        } else if (data.role !== 'EV_OWNER' && data.role !== 'PROVIDER' && data.role !== 'BOTH') {
+          setErrorMessage('Your account has an unsupported role. Please contact support.')
+        } else {
+          setProfileRole(data.role)
+        }
+      } catch (error) {
+        if (!active) return
+        const message = controller.signal.aborted
+          ? 'Loading your account timed out. Check your connection and try again.'
+          : error instanceof Error
+            ? error.message
+            : 'The account request did not complete. Check your connection and try again.'
+        setErrorMessage(`Could not load your account: ${message}`)
+      } finally {
+        window.clearTimeout(timeoutId)
+        if (active) setLoading(false)
       }
-      setLoading(false)
     }
 
     void loadProfileRole()
-    return () => { active = false }
+    return () => {
+      active = false
+      window.clearTimeout(timeoutId)
+      controller.abort()
+    }
   }, [user])
 
   async function chooseAccountType() {

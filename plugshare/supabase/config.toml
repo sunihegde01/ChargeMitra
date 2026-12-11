@@ -1,2 +1,5 @@
 [functions.razorpay-payment]
 verify_jwt = false
+
+[functions.chargemitra-ai]
+verify_jwt = true

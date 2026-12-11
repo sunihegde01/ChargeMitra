@@ -1,4 +1,13 @@
 
+# Dependencies and build output
+/node_modules/
+/plugshare/node_modules/
+/dist/
+/plugshare/dist/
+
+# Supabase local CLI state
+/supabase/.temp/
+
 # Environment variables
 .env
 .env.local

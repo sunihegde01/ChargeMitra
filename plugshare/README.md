@@ -9,6 +9,16 @@ files from the repository root. Restart the dev server after changing `.env.loca
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
+## Deploy to Vercel
+
+Import the existing GitHub repository and set **Root Directory** to `plugshare`.
+Use `npm run build` as the build command and `dist` as the output directory.
+Add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` under the Vercel project's
+Environment Variables for each environment you deploy. These are public browser
+configuration values; never add a Supabase service-role key, payment secret, or
+AI API key here. The Vercel rewrite in `vercel.json` serves the React app for
+direct route navigation and page refreshes.
+
 ## Host onboarding database setup
 
 After linking the Supabase project, apply the host onboarding migration from this directory:
